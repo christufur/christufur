@@ -220,7 +220,7 @@ def cat(s, phone=False):
     cur += [(41 + i * 1.5, 440 + (18 if i % 2 else -18), 44 + (6 if i % 3 else -8)) for i in range(9)]
     cur += [(55.5, 440, 44), (58, 650, 10), (62, 715, 34), (86, 715, 34), (100, 330, 52)]
     cat_x = lambda t: HOME if t < 55 or t >= 94 else PREY if 59 <= t < 74 else HOME + (PREY - HOME) * ((t - 55) / 4 if t < 59 else (94 - t) / 20)
-    fps = 15
+    fps = 20
     def path(points):
         """Ease through (percent, x, y) points."""
         points = sorted(points)

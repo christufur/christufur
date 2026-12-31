@@ -6,7 +6,7 @@
 
 Edit PROJECTS / MORE to change the words. Each project's animation is the function named in "art".
 """
-import base64, json, math, os, random, struct, sys, textwrap, urllib.request, zlib
+import base64, json, math, os, random, re, struct, sys, textwrap, urllib.request, zlib
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -47,6 +47,23 @@ THEMES = {
 GLYPHS = json.loads((ROOT / "data/glyphs.json").read_text())
 SCENES = json.loads((ROOT / "data/mountains.json").read_text())
 ADV = 606  # every glyph is this wide, in 1/1000 em
+FPS = 20  # how often the moving cards change
+
+
+def place(glyph, x, y, k):
+    """Move and scale a glyph outline, so a whole line of text can be one path."""
+    out = []
+    for cmd, nums in re.findall(r"([MLHVQCZ])([^MLHVQCZ]*)", glyph):
+        v = [float(n) for n in re.findall(r"-?[\d.]+", nums)]
+        if cmd == "H": v = [x + n * k for n in v]
+        elif cmd == "V": v = [y - n * k for n in v]
+        else: v = [y - n * k if i % 2 else x + n * k for i, n in enumerate(v)]
+        out.append(cmd + " ".join(f"{n:.2f}".rstrip("0").rstrip(".") for n in v))
+    return "".join(out)
+
+
+def blend(color, bg, a):
+    return "#" + "".join(f"{round(int(color[i:i + 2], 16) * a + int(bg[i:i + 2], 16) * (1 - a)):02x}" for i in (1, 3, 5))
 
 
 def stamp(r, fx, fy):
@@ -57,15 +74,74 @@ def stamp(r, fx, fy):
     return [(x, y, n * 255 // 16) for x, y, n in cells if n]
 
 
-def dot_image(layers, scale, attr=""):
-    """Bake dots into one small PNG. Repainting that is far cheaper for a phone than redrawing thousands of dots."""
-    pad = max(r for _, r, _ in layers) + 1
-    xs, ys = [x for p, _, _ in layers for x, _ in p], [y for p, _, _ in layers for _, y in p]
-    x0, y0 = math.floor(min(xs) - pad), math.floor(min(ys) - pad)
-    w, h = math.ceil(max(xs) + pad) - x0, math.ceil(max(ys) + pad) - y0
+def outline(path, x0, y0, scale):
+    """Flatten a glyph path to straight edges in pixel space."""
+    edges, start, pen = [], None, None
+    def line(p):
+        nonlocal pen
+        if pen[1] != p[1]: edges.append((*pen, *p))
+        pen = p
+    for cmd, nums in re.findall(r"([MLHVQCZ])([^MLHVQCZ]*)", path):
+        v = [float(n) for n in re.findall(r"-?[\d.]+", nums)]
+        if cmd == "Z": line(start); continue
+        if cmd == "H": v = [v[0], pen[1] / scale + y0]
+        if cmd == "V": v = [pen[0] / scale + x0, v[0]]
+        pts = [((v[k] - x0) * scale, (v[k + 1] - y0) * scale) for k in range(0, len(v), 2)]
+        if cmd == "M":
+            start = pen = pts[0]
+            for p in pts[1:]: line(p)
+        elif cmd in "LHV":
+            for p in pts: line(p)
+        else:
+            n = 2 if cmd == "Q" else 3
+            for k in range(0, len(pts), n):
+                c = [pen, *pts[k:k + n]]
+                for step in range(1, 7):
+                    t, q = step / 6, c
+                    while len(q) > 1: q = [(a[0] + (d[0] - a[0]) * t, a[1] + (d[1] - a[1]) * t) for a, d in zip(q, q[1:])]
+                    line(q[0])
+    return edges
+
+
+def fill_text(px, W, H, path, color, x0, y0, scale):
+    rgb, rows, SUB = bytes.fromhex(color[1:]), {}, 5
+    for ax, ay, bx, by in outline(path, x0, y0, scale):
+        way = 1 if by > ay else -1
+        if way < 0: ax, ay, bx, by = bx, by, ax, ay
+        for n in range(math.ceil(ay * SUB - .5), math.ceil(by * SUB - .5)):
+            rows.setdefault(n, []).append((ax + (bx - ax) * ((n + .5) / SUB - ay) / (by - ay), way))
+    cover = {}
+    for n, hits in rows.items():
+        hits.sort()
+        wind = 0
+        for (a, way), (c, _) in zip(hits, hits[1:]):
+            wind += way
+            if wind:
+                for X in range(math.floor(a), math.ceil(c)):
+                    key = (n // SUB, X)
+                    cover[key] = cover.get(key, 0) + min(c, X + 1) - max(a, X)
+    for (Y, X), a in cover.items():
+        a = min(255, round(a * 255 / SUB))
+        if a and 0 <= X < W and 0 <= Y < H: px[(Y * W + X) * 4:(Y * W + X) * 4 + 4] = rgb + bytes([a])
+
+
+def baked(layers, scale, attr=""):
+    """Bake still dots and text into one small PNG. Repainting that is far cheaper than redrawing the shapes."""
+    xs, ys = [], []
+    for item in layers:
+        if len(item) == 3:
+            pts, r, _ = item
+            xs += [min(x for x, _ in pts) - r, max(x for x, _ in pts) + r]; ys += [min(y for _, y in pts) - r, max(y for _, y in pts) + r]
+        else: xs += item[2][0::2]; ys += item[2][1::2]
+    x0, y0 = math.floor(min(xs)) - 1, math.floor(min(ys)) - 1
+    w, h = math.ceil(max(xs)) + 1 - x0, math.ceil(max(ys)) + 1 - y0
     W, H, stamps = w * scale, h * scale, {}
     px = bytearray(W * H * 4)
-    for pts, r, color in layers:
+    for item in layers:
+        if len(item) == 4:
+            fill_text(px, W, H, item[0], item[1], x0, y0, scale)
+            continue
+        pts, r, color = item
         rgb = bytes.fromhex(color[1:])
         for x, y in pts:
             X, Y = (x - x0) * scale, (y - y0) * scale
@@ -88,7 +164,7 @@ class Svg:
     tick (see flip) and dots are baked into images. Smooth 60fps easing would cost several times the battery.
     """
     def __init__(self, w, h, theme, label, card=True):
-        self.w, self.h, self.label, self.used, self.css, self.body = w, h, label, {}, [], []
+        self.w, self.h, self.label, self.css, self.body = w, h, label, [], []
         self.__dict__.update(THEMES[theme])
         self.theme, self.rnd = theme, random.Random(3)
         self.card = card
@@ -107,14 +183,13 @@ class Svg:
         self.css.append(f"@keyframes {name}{{{''.join(out)}}}.{name}{{animation:{name} {seconds}s step-end infinite both}}")
 
     def text(self, x, y, s, size=13, fill=None, weight=400, attr=""):
-        k, uses = size / 1000, []
+        k, d = size / 1000, []
         for i, ch in enumerate(s):
-            if ch == " ": continue
-            key = f"{'b' if weight == 500 else 'g'}{ord(ch)}"
-            self.used[key] = GLYPHS[str(weight)][ch]
-            uses.append(f'<use href="#{key}" x="{i * ADV}"/>')
-        self.add(f'<g {attr}><g transform="translate({x:g} {y:g}) scale({k:g} {-k:g})" fill="{fill or self.ink}">{"".join(uses)}</g></g>')
-        return x + len(s) * ADV * k
+            if ch != " ": d.append(place(GLYPHS[str(weight)][ch], x + i * ADV * k, y, k))
+        end, path, color = x + len(s) * ADV * k, "".join(d), fill or self.ink
+        if not self.css: self.add(f'<path d="{path}" fill="{color}"/>')  # nothing moves here, so nothing repaints
+        else: self.body.append((path, color, (x - 1, y - size, end + 1, y + size * .3), "text", attr))
+        return end
 
     def dots(self, pts, r, fill, attr=""):
         x0, y0, x1, y1 = self.view
@@ -124,19 +199,19 @@ class Svg:
     def paint(self):
         out, run, scale = [], [], 2 if self.w > 500 else 3
         for item in self.body + [""]:
-            if isinstance(item, tuple) and not item[3]:
-                run.append(item[:3])  # still dots drawn one after another share an image
+            shape = isinstance(item, tuple) and (item[:4] if item[3] == "text" else item[:3])
+            if shape and not item[-1]:
+                run.append(shape)  # still things drawn one after another share an image
                 continue
-            if run: out.append(dot_image(run, scale)); run = []
-            out.append(dot_image([item[:3]], scale, item[3]) if isinstance(item, tuple) else item)
+            if run: out.append(baked(run, scale)); run = []
+            out.append(baked([shape], scale, item[-1]) if shape else item)
         return "".join(out)
 
     def render(self):
-        defs = "".join(f'<path id="{k}" d="{d}"/>' for k, d in sorted(self.used.items()))
         frame = lambda fill, stroke: f'<rect x=".5" y=".5" width="{self.w - 1}" height="{self.h - 1}" rx="7.5" fill="{fill}" stroke="{stroke}"/>'
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" height="{self.h}" role="img" aria-label="{escape(self.label)}">'
                 f'<title>{escape(self.label)}</title><style>{"".join(self.css)}@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
-                f'<defs>{defs}</defs>' + (frame(self.bg, self.line) if self.card else "") + self.paint() + (frame("none", self.line) if self.card else "") + "</svg>\n")
+                + (frame(self.bg, self.line) if self.card else "") + self.paint() + (frame("none", self.line) if self.card else "") + "</svg>\n")
 
 
 def width(s, size): return len(s) * ADV * size / 1000
@@ -227,8 +302,8 @@ FOOD = {
 
 def art_pantry(s, w, h):
     """A scan line crosses the shelf; each item it passes is boxed and given an expiry."""
-    s.flip("scan", 8, 15, lambda t: f"transform:translateX({round(352 * min(1, t / .36))}px);opacity:{int(t < .37)}")
-    s.flip("hit", 8, 15, lambda t: f"opacity:{0 if t >= .77 else .5 if t < .01 or t > .76 else 1}")
+    s.flip("scan", 8, FPS, lambda t: f"transform:translateX({round(352 * min(1, t / .36))}px);opacity:{int(t < .37)}")
+    s.flip("hit", 8, FPS, lambda t: f"opacity:{0 if t >= .77 else .5 if t < .01 or t > .76 else 1}")
     s.dots([(x, 142) for x in range(24, 380, 6)], 1.3, s.dim)
     s.dots([(x, 148) for x in range(27, 380, 6)], 1.3, s.faint)
     for i, (label, (hue, art)) in enumerate(FOOD.items()):
@@ -236,7 +311,7 @@ def art_pantry(s, w, h):
         rows = art.strip().split("\n")
         for ch, color in (("#", s.pal[hue]), ("o", s.ink)):
             s.dots([(x0 + c * 5.4, y0 + r * 5.4) for r, row in enumerate(rows) for c, v in enumerate(row) if v == ch], 2.2, color)
-        delay = round((x0 + 40) / 352 * 2.88 * 15) / 15 - 8  # when the scan line reaches it
+        delay = round((x0 + 40) / 352 * 2.88 * FPS) / FPS - 8  # when the scan line reaches it
         l, t, r, b = x0 - 12, 62, x0 + 71, 152
         s.add(f'<g class="hit" style="animation-delay:{delay:.4f}s">')
         s.add(f'<path d="M{l + 10} {t}H{l}V{b}H{l + 10}M{r - 10} {t}H{r}V{b}H{r - 10}" fill="none" stroke="{s.accent}" stroke-width="2"/>')
@@ -247,7 +322,8 @@ def art_pantry(s, w, h):
 
 def art_aggie(s, w, h):
     """A sale being arranged over the marketplace's live chat."""
-    s.flip("bob", .9, 10, lambda t: f"transform:translateY({-4 if .1 < t < .5 else 0}px)")
+    for k in range(3):  # only while someone is typing
+        s.flip(f"bob{k}", 10, 10, lambda t: f"transform:translateY({-4 if (8 <= t * 100 < 20 or 40 <= t * 100 < 52) and round(t * 100 - 2 * k) % 9 < 4 else 0}px)")
     # each number is the moment a message lands, as a % of the 10s loop; they all clear together at 96%
     chat = [(0, "is the desk still available?", 0), (1, "yep! $40", 20), (0, "meet at the library?", 34), (1, "deal", 52)]
     loop = "10s step-end -7s infinite both"  # starts late in the loop, so the whole chat is there on load
@@ -258,7 +334,7 @@ def art_aggie(s, w, h):
         if me:  # typing dots hold the reply's place until it lands
             s.style(f"@keyframes t{i}{{0%{{opacity:0}}{at - 12}%{{opacity:1}}{at}%{{opacity:0}}}}")
             s.add(f'<g opacity="0" style="animation:t{i} {loop}"><rect x="{w - 78}" y="{y}" width="56" height="30" rx="15" fill="{s.line}"/><g fill="{s.dim}">'
-                  + "".join(f'<circle cx="{w - 62 + k * 12}" cy="{y + 16}" r="3" class="bob" style="animation-delay:{k * .2 - .9:.1f}s"/>' for k in range(3)) + "</g></g>")
+                  + "".join(f'<circle cx="{w - 62 + k * 12}" cy="{y + 16}" r="3" class="bob{k}" style="animation-delay:-7s"/>' for k in range(3)) + "</g></g>")
         if at:
             s.style(f"@keyframes m{i}{{0%{{opacity:0;transform:translateY(8px)}}{at}%{{opacity:.5;transform:translateY(5px)}}{at + 1}%{{opacity:.8;transform:translateY(2px)}}{at + 2}%{{opacity:1;transform:none}}96%{{opacity:.5}}97%{{opacity:0}}}}")
         s.add(f'<g{f""" style="animation:m{i} {loop}" """ if at else ""}><rect x="{x:g}" y="{y}" width="{bw:g}" height="30" rx="15" fill="{s.pal[3] if me else s.line}"/>')
@@ -267,21 +343,32 @@ def art_aggie(s, w, h):
 
 
 def art_mazzy(s, w, h):
-    """Spending bars that grow coin by coin as transactions are sorted in."""
-    def coin(t):
-        fall = min(1, t * 10 / .6)
-        return f"opacity:{0 if t >= .9 else .5 if t > .89 else 1};transform:translateY({round(-150 * (1 - fall ** 2))}px)"
-    s.flip("coin", 10, 12, coin)
-    cats = [("rent", 14), ("food", 12), ("gas", 6), ("bills", 9), ("fun", 7), ("save", 10)]
-    coins = []
-    for i, (name, n) in enumerate(cats):
-        cx = 48 + i * 61
+    """Spending bars that fill pair by pair as transactions drop into their categories."""
+    P, row = 10, 16
+    late = 'style="animation-delay:-5.6s"'  # starts mid-loop, with every bar full
+    for i, (name, rows) in enumerate([("rent", 7), ("food", 6), ("gas", 3), ("bills", 5), ("fun", 4), ("save", 5)]):
+        cx, top, tint = 48 + i * 61, 150 - rows * row, blend(s.pal[i], s.bg, .28)
         s.text(cx - width(name, 13) / 2, 169, name, 13, s.ink)
-        top = 150 - math.ceil(n / 2) * 16
-        s.add(f'<rect x="{cx - 19}" y="{top - 3}" width="38" height="{153 - top}" rx="4" fill="{s.pal[i]}" opacity=".28"/>')  # the bar itself never leaves
-        coins += [(k // 2 + s.rnd.random() * 1.5, cx - 8 + (k % 2) * 16, 140 - (k // 2) * 16, s.pal[i]) for k in range(n)]
-    for i, (_, x, y, color) in enumerate(sorted(coins)):  # starts mid-loop, with every bar full
-        s.add(f'<circle class="coin" cx="{x}" cy="{y}" r="6.6" fill="{color}" style="animation-delay:{round(i * .6) / 12 - 14:.4f}s"/>')
+        s.add(f'<rect x="{cx - 19}" y="{top - 3}" width="38" height="{153 - top}" rx="4" fill="{tint}"/>')
+        s.dots([(cx + dx, 140 - r * row) for r in range(rows) for dx in (-8, 8)], 6.6, s.pal[i])
+        # a cover in the bar's own colour shrinks a row each time a pair lands, and grows back at the end
+        full = rows * row
+        begin, beat, fall = .5 + i * .1, .5, .4
+        def landed(t): return min(rows, max(0, int((t - begin - fall) / beat + 1.0001)))
+        def cover(t):
+            t *= P
+            up = landed(t) * row if t < 9.2 else rows * row * (1 - min(1, (t - 9.2) / .5))
+            return f"transform:scaleY({0 if up >= full else round((full - up + 1.5) / (full + 1.5), 3)})"
+        def pair(t):
+            t = t * P - begin
+            r, k = int(t // beat), (t % beat) / fall
+            if t < 0 or r >= rows or k >= 1: return "opacity:0"
+            return f"opacity:1;transform:translateY({round(-(150 - r * row) * (1 - k * k))}px) translateY({-r * row}px)"
+        s.flip(f"c{i}", P, FPS, cover)
+        s.style(f".c{i}{{transform-origin:0 {top - 1.5}px}}")
+        s.flip(f"p{i}", P, FPS, pair)
+        s.add(f'<rect class="c{i}" x="{cx - 17}" y="{top - 1.5}" width="34" height="{full + 1.5}" fill="{tint}" {late} transform="scale(0)"/>')
+        s.add(f'<path class="p{i}" {late} opacity="0" d="M{cx - 8} 140h0M{cx + 8} 140h0" stroke="{s.pal[i]}" stroke-width="13.2" stroke-linecap="round"/>')
 
 
 DIGITS = {"0": "01110 10001 10011 10101 11001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100",
@@ -291,10 +378,10 @@ DIGITS = {"0": "01110 10001 10011 10101 11001 10001 01110", "9": "01110 10001 10
 def art_dorks(s, w, h):
     """Traffic noise settles into the best leaderboard score."""
     def fly(t):  # out for a moment, home for most of the loop
-        t = min(1, max(0, (t - .04) / .16)) if t < .8 else 1 - min(1, (t - .8) / .16)
+        t = min(1, max(0, (t - .03) / .13)) if t < .86 else 1 - min(1, (t - .86) / .11)
         out = round(1 - t * t * (3 - 2 * t), 3)
         return f"transform:translate(calc(var(--x)*{out:g}),calc(var(--y)*{out:g}));opacity:{1 - .65 * out:.2f}"
-    s.flip("fly", 9, 10, fly)
+    s.flip("fly", 9, FPS, fly)
     s.dots([(x, y) for y in range(14, 180, 10) for x in range(14, w - 8, 10)], .9, s.faint)
     gap, pts, x = 10, [], 0
     for ch in "0.9328":
@@ -302,10 +389,13 @@ def art_dorks(s, w, h):
         pts += [(x + c, r) for r, row in enumerate(rows) for c, v in enumerate(row) if v == "1"]
         x += len(rows[0]) + 1
     x0 = round((w - (x - 2) * gap) / 20) * 10 + 4
-    for cx, cy in pts:
-        px, py = x0 + cx * gap, 44 + cy * gap
-        s.add(f'<circle class="fly" cx="{px}" cy="{py}" r="4" fill="{s.pal[min(5, cx * 6 // x)]}" '
-              f'style="--x:{s.rnd.randint(14, w - 14) - px}px;--y:{s.rnd.randint(14, 170) - py}px;animation-delay:{round(cx * .3) / 10 - 12:.1f}s"/>')
+    groups = {}  # dots travel in small scattered flocks: far fewer moving parts, same swarm
+    for cx, cy in pts: groups.setdefault((min(5, cx * 6 // x), s.rnd.randrange(3)), []).append((x0 + cx * gap, 44 + cy * gap))
+    for i, ((color, _), flock) in enumerate(sorted(groups.items())):
+        xs, ys = [p[0] for p in flock], [p[1] for p in flock]
+        dx, dy = s.rnd.randint(12 - min(xs), w - 12 - max(xs)), s.rnd.choice((12 - min(ys), 170 - max(ys)))
+        s.add(f'<path class="fly" d="{"".join(f"M{a} {b}h0" for a, b in flock)}" stroke="{s.pal[color]}" stroke-width="8" stroke-linecap="round" '
+              f'style="--x:{dx}px;--y:{dy}px;animation-delay:{i / FPS - 12:.2f}s"/>')
     label = "best macro-f1 across 36 classes"
     lw = width(label, 13)
     s.add(f'<rect x="{w / 2 - lw / 2 - 8:g}" y="136" width="{lw + 16:g}" height="24" fill="{s.bg}"/>')
