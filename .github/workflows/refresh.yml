@@ -33,6 +33,8 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "refresh"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" live
       - name: keep the schedule on  # GitHub pauses schedules in repos with no activity for 60 days
-        run: gh workflow enable refresh.yml -R ${{ github.repository }}
+        run: |
+          gh workflow enable refresh.yml -R ${{ github.repository }}
+          gh workflow enable clock.yml -R ${{ github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
