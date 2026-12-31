@@ -6,7 +6,7 @@
 
 Edit PROJECTS / MORE to change the words. Each project's animation is the function named in "art".
 """
-import json, math, os, random, sys, textwrap, urllib.request
+import base64, json, math, os, random, struct, sys, textwrap, urllib.request, zlib
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -49,16 +49,62 @@ SCENES = json.loads((ROOT / "data/mountains.json").read_text())
 ADV = 606  # every glyph is this wide, in 1/1000 em
 
 
+def stamp(r, fx, fy):
+    """Coverage (0-255) of one dot of radius r pixels, centred at (fx, fy) inside its first pixel."""
+    lo, hi = math.floor(min(fx, fy) - r), math.ceil(max(fx, fy) + r)
+    sub = [(k + .5) / 4 for k in range(4)]
+    cells = [(x, y, sum((x + a - fx) ** 2 + (y + b - fy) ** 2 <= r * r for a in sub for b in sub)) for y in range(lo, hi + 1) for x in range(lo, hi + 1)]
+    return [(x, y, n * 255 // 16) for x, y, n in cells if n]
+
+
+def dot_image(layers, scale, attr=""):
+    """Bake dots into one small PNG. Repainting that is far cheaper for a phone than redrawing thousands of dots."""
+    pad = max(r for _, r, _ in layers) + 1
+    xs, ys = [x for p, _, _ in layers for x, _ in p], [y for p, _, _ in layers for _, y in p]
+    x0, y0 = math.floor(min(xs) - pad), math.floor(min(ys) - pad)
+    w, h = math.ceil(max(xs) + pad) - x0, math.ceil(max(ys) + pad) - y0
+    W, H, stamps = w * scale, h * scale, {}
+    px = bytearray(W * H * 4)
+    for pts, r, color in layers:
+        rgb = bytes.fromhex(color[1:])
+        for x, y in pts:
+            X, Y = (x - x0) * scale, (y - y0) * scale
+            ix, iy = math.floor(X), math.floor(Y)
+            key = (r, round(X - ix, 1), round(Y - iy, 1))
+            if key not in stamps: stamps[key] = stamp(r * scale, *key[1:])
+            for dx, dy, a in stamps[key]:
+                o = ((iy + dy) * W + ix + dx) * 4
+                if a >= px[o + 3]: px[o:o + 4] = rgb + bytes([a])
+    raw = b"".join(b"\0" + px[y * W * 4:(y + 1) * W * 4] for y in range(H))
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    return f'<image x="{x0}" y="{y0}" width="{w}" height="{h}" {attr} href="data:image/png;base64,{base64.b64encode(png).decode()}"/>'
+
+
 class Svg:
-    """Text is drawn as outlines, so it looks the same everywhere with no font to load."""
+    """Text is drawn as outlines, so it looks the same everywhere with no font to load.
+
+    An svg in a README is repainted whole on every animation frame, so motion here runs on a slow shared
+    tick (see flip) and dots are baked into images. Smooth 60fps easing would cost several times the battery.
+    """
     def __init__(self, w, h, theme, label, card=True):
         self.w, self.h, self.label, self.used, self.css, self.body = w, h, label, {}, [], []
         self.__dict__.update(THEMES[theme])
         self.theme, self.rnd = theme, random.Random(3)
         self.card = card
+        self.view = (0, 0, w, h)  # dots outside this are dropped
 
     def add(self, s): self.body.append(s)
     def style(self, s): self.css.append(s)
+
+    def flip(self, name, seconds, fps, fn):
+        """A flipbook: fn(progress 0-1) gives the css at each tick, held until the next. Unchanged ticks cost nothing."""
+        n, last, out = round(seconds * fps), None, []
+        for i in range(n):
+            v = fn(i / n)
+            if v != last: out.append(f"{100 * i / n:.5g}%{{{v}}}")
+            last = v
+        self.css.append(f"@keyframes {name}{{{''.join(out)}}}.{name}{{animation:{name} {seconds}s step-end infinite both}}")
 
     def text(self, x, y, s, size=13, fill=None, weight=400, attr=""):
         k, uses = size / 1000, []
@@ -71,21 +117,26 @@ class Svg:
         return x + len(s) * ADV * k
 
     def dots(self, pts, r, fill, attr=""):
-        """Many dots as one path: zero-length strokes with round caps."""
-        d, px, py = [], None, None
-        for x, y in pts:
-            d.append(f"M{x:g} {y:g}h0" if px is None else f"m{x - px:g} {y - py:g}h0")
-            px, py = x, y
-        self.add(f'<path d="{"".join(d)}" stroke="{fill}" stroke-width="{2 * r:g}" stroke-linecap="round" fill="none" {attr}/>')
+        x0, y0, x1, y1 = self.view
+        if not attr: pts = [(x, y) for x, y in pts if x0 < x < x1 and y0 < y < y1]
+        if pts: self.body.append((pts, r, fill, attr))
+
+    def paint(self):
+        out, run, scale = [], [], 2 if self.w > 500 else 3
+        for item in self.body + [""]:
+            if isinstance(item, tuple) and not item[3]:
+                run.append(item[:3])  # still dots drawn one after another share an image
+                continue
+            if run: out.append(dot_image(run, scale)); run = []
+            out.append(dot_image([item[:3]], scale, item[3]) if isinstance(item, tuple) else item)
+        return "".join(out)
 
     def render(self):
         defs = "".join(f'<path id="{k}" d="{d}"/>' for k, d in sorted(self.used.items()))
+        frame = lambda fill, stroke: f'<rect x=".5" y=".5" width="{self.w - 1}" height="{self.h - 1}" rx="7.5" fill="{fill}" stroke="{stroke}"/>'
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" height="{self.h}" role="img" aria-label="{escape(self.label)}">'
                 f'<title>{escape(self.label)}</title><style>{"".join(self.css)}@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
-                f'<defs>{defs}<clipPath id="card"><rect width="{self.w}" height="{self.h}" rx="8"/></clipPath></defs>'
-                + (f'<g clip-path="url(#card)"><rect width="{self.w}" height="{self.h}" fill="{self.bg}"/>{"".join(self.body)}</g>'
-                   f'<rect x=".5" y=".5" width="{self.w - 1}" height="{self.h - 1}" rx="7.5" fill="none" stroke="{self.line}"/>' if self.card else "".join(self.body))
-                + "</svg>\n")
+                f'<defs>{defs}</defs>' + (frame(self.bg, self.line) if self.card else "") + self.paint() + (frame("none", self.line) if self.card else "") + "</svg>\n")
 
 
 def width(s, size): return len(s) * ADV * size / 1000
@@ -95,25 +146,25 @@ def width(s, size): return len(s) * ADV * size / 1000
 def art_plinth(s, w, h):
     """A dotted record turns on its plinth while the description plays as synced lyrics."""
     s.text(32, 42, "● now playing", 13, s.dim)
-    s.style("@keyframes ly{0%,30%{opacity:1}38%,92%{opacity:.28}100%{opacity:1}}.ly{animation:ly 9s infinite both}"
-            "@keyframes spin{to{transform:rotate(360deg)}}.rec{transform-origin:640px 104px;animation:spin 9s linear infinite}"
-            "@keyframes bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}.bar{transform-origin:32px 0;animation:bar 9s linear infinite}")
+    fade = lambda t: 1 if t < .3 else round(max(.28, 1 - (t - .3) * 9), 2) if t < .92 else round(min(1, .28 + (t - .92) * 10), 2)
+    s.flip("ly", 9, 8, lambda t: f"opacity:{fade(t)}")
+    s.style("@keyframes spin{to{transform:rotate(360deg)}}.rec{transform-origin:640px 104px;animation:spin 9s steps(72) infinite}"
+            "@keyframes bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}.bar{transform-origin:32px 0;animation:bar 9s steps(72) infinite}")
     for i, line in enumerate(["an offline music player", "for the files", "you already own."]):
         s.text(32, 82 + i * 34, line, 26, weight=500, attr=f'class="ly" style="animation-delay:{i * 3 - 9}s"')
     # equalizer: a fixed dot grid, with covers sliding up and down over each column
     cols, rows, gap, x0, y0 = 68, 7, 6, 35, 176
     for r in range(rows):
         s.dots([(x0 + c * gap, y0 + r * gap) for c in range(cols)], 1.9, s.pal[min(5, r)])
-    for v in range(4):
-        steps = [s.rnd.randint(0, rows - 1) for _ in range(8)]
-        steps.append(steps[0])
-        s.style(f"@keyframes e{v}{{" + "".join(f"{i * 12.5:g}%{{transform:translateY({-n * gap}px)}}" for i, n in enumerate(steps)) + "}")
-    for c in range(cols):
-        rest = round((rows - 2) * (.5 + .5 * math.sin(c * .5) * math.cos(c * .17)))
-        s.add(f'<rect x="{x0 + c * gap - 3}" y="{y0 - 3 - 42}" width="6" height="{42 + (rows - 1) * gap}" fill="{s.bg}" transform="translate(0 {-rest * gap})" '
-              f'style="animation:e{c % 4} {2.4 + s.rnd.random() * 1.6:.2f}s {-s.rnd.random() * 4:.2f}s ease-in-out infinite"/>')
+    for v, n in enumerate((8, 10, 12, 14)):  # levels jump a whole dot at a time, four times a second
+        level = [round((rows - 1) * (.5 + .32 * math.sin(2 * math.pi * k / n) + .3 * (s.rnd.random() - .5))) for k in range(n)]
+        s.flip(f"e{v}", n / 4, 4, lambda t: f"transform:translateY({-gap * level[round(t * n)]}px)")
+    group = [s.rnd.randrange(12) for _ in range(cols)]
+    for k in range(12):  # covers that move together are one shape
+        d = "".join(f"M{x0 + c * gap - 3} {y0 - 45}h6v{42 + (rows - 1) * gap}h-6z" for c in range(cols) if group[c] == k)
+        s.add(f'<path class="e{k % 4}" d="{d}" fill="{s.bg}" transform="translate(0 {-(2 + k % 4) * gap})" style="animation-delay:{-(k * 5 % 14) / 4:g}s"/>')
     # text sits above the covers' travel, so repaint it after them
-    lyric = s.body[:4]; s.body[:4] = []; s.body += lyric
+    s.body = s.body[4:] + s.body[:4]
     s.add(f'<rect x="32" y="226" width="408" height="2" fill="{s.line}"/><rect class="bar" x="32" y="226" width="408" height="2" fill="{s.accent}"/>')
     # record
     s.add('<g class="rec">')
@@ -176,9 +227,8 @@ FOOD = {
 
 def art_pantry(s, w, h):
     """A scan line crosses the shelf; each item it passes is boxed and given an expiry."""
-    s.style("@keyframes scan{0%{transform:translateX(0);opacity:0}3%{opacity:1}36%{transform:translateX(352px);opacity:1}40%,100%{transform:translateX(352px);opacity:0}}"
-            ".scan{animation:scan 8s linear infinite both}"
-            "@keyframes hit{0%{opacity:0;transform:scale(1.15)}4%,72%{opacity:1;transform:none}78%,100%{opacity:0;transform:none}}.hit{transform-box:fill-box;transform-origin:center;animation:hit 8s infinite both}")
+    s.flip("scan", 8, 15, lambda t: f"transform:translateX({round(352 * min(1, t / .36))}px);opacity:{int(t < .37)}")
+    s.flip("hit", 8, 15, lambda t: f"opacity:{0 if t >= .77 else .5 if t < .01 or t > .76 else 1}")
     s.dots([(x, 142) for x in range(24, 380, 6)], 1.3, s.dim)
     s.dots([(x, 148) for x in range(27, 380, 6)], 1.3, s.faint)
     for i, (label, (hue, art)) in enumerate(FOOD.items()):
@@ -186,9 +236,9 @@ def art_pantry(s, w, h):
         rows = art.strip().split("\n")
         for ch, color in (("#", s.pal[hue]), ("o", s.ink)):
             s.dots([(x0 + c * 5.4, y0 + r * 5.4) for r, row in enumerate(rows) for c, v in enumerate(row) if v == ch], 2.2, color)
-        delay = .3 + (x0 + 40) / 352 * 2.6
+        delay = round((x0 + 40) / 352 * 2.88 * 15) / 15 - 8  # when the scan line reaches it
         l, t, r, b = x0 - 12, 62, x0 + 71, 152
-        s.add(f'<g class="hit" style="animation-delay:{delay:.2f}s">')
+        s.add(f'<g class="hit" style="animation-delay:{delay:.4f}s">')
         s.add(f'<path d="M{l + 10} {t}H{l}V{b}H{l + 10}M{r - 10} {t}H{r}V{b}H{r - 10}" fill="none" stroke="{s.accent}" stroke-width="2"/>')
         s.text((l + r) / 2 - width(label, 13) / 2, 48, label, 13, weight=500)
         s.add("</g>")
@@ -197,20 +247,20 @@ def art_pantry(s, w, h):
 
 def art_aggie(s, w, h):
     """A sale being arranged over the marketplace's live chat."""
-    s.style("@keyframes bob{30%{transform:translateY(-4px)}60%{transform:none}}.bob circle{animation:bob .9s infinite}")
+    s.flip("bob", .9, 10, lambda t: f"transform:translateY({-4 if .1 < t < .5 else 0}px)")
     # each number is the moment a message lands, as a % of the 10s loop; they all clear together at 96%
     chat = [(0, "is the desk still available?", 0), (1, "yep! $40", 20), (0, "meet at the library?", 34), (1, "deal", 52)]
-    loop = "10s -7s infinite both"  # starts late in the loop, so the whole chat is there on load
+    loop = "10s step-end -7s infinite both"  # starts late in the loop, so the whole chat is there on load
     for i, (me, msg, at) in enumerate(chat):
         y = 18 + i * 38
         bw = width(msg, 14) + 26
         x = w - 22 - bw if me else 22
         if me:  # typing dots hold the reply's place until it lands
-            s.style(f"@keyframes t{i}{{0%,{at - 12}%{{opacity:0}}{at - 11}%,{at - 1}%{{opacity:1}}{at}%,100%{{opacity:0}}}}")
-            s.add(f'<g opacity="0" style="animation:t{i} {loop}"><rect x="{w - 78}" y="{y}" width="56" height="30" rx="15" fill="{s.line}"/><g class="bob" fill="{s.dim}">'
-                  + "".join(f'<circle cx="{w - 62 + k * 12}" cy="{y + 16}" r="3" style="animation-delay:{k * .15:g}s"/>' for k in range(3)) + "</g></g>")
+            s.style(f"@keyframes t{i}{{0%{{opacity:0}}{at - 12}%{{opacity:1}}{at}%{{opacity:0}}}}")
+            s.add(f'<g opacity="0" style="animation:t{i} {loop}"><rect x="{w - 78}" y="{y}" width="56" height="30" rx="15" fill="{s.line}"/><g fill="{s.dim}">'
+                  + "".join(f'<circle cx="{w - 62 + k * 12}" cy="{y + 16}" r="3" class="bob" style="animation-delay:{k * .2 - .9:.1f}s"/>' for k in range(3)) + "</g></g>")
         if at:
-            s.style(f"@keyframes m{i}{{0%,{at}%{{opacity:0;transform:translateY(8px)}}{at + 3}%,96%{{opacity:1;transform:none}}99%,100%{{opacity:0;transform:none}}}}")
+            s.style(f"@keyframes m{i}{{0%{{opacity:0;transform:translateY(8px)}}{at}%{{opacity:.5;transform:translateY(5px)}}{at + 1}%{{opacity:.8;transform:translateY(2px)}}{at + 2}%{{opacity:1;transform:none}}96%{{opacity:.5}}97%{{opacity:0}}}}")
         s.add(f'<g{f""" style="animation:m{i} {loop}" """ if at else ""}><rect x="{x:g}" y="{y}" width="{bw:g}" height="30" rx="15" fill="{s.pal[3] if me else s.line}"/>')
         s.text(x + 13, y + 20, msg, 14, s.bg if me else s.ink, 500 if me else 400)
         s.add("</g>")
@@ -218,7 +268,10 @@ def art_aggie(s, w, h):
 
 def art_mazzy(s, w, h):
     """Spending bars that grow coin by coin as transactions are sorted in."""
-    s.style("@keyframes coin{0%{opacity:0;transform:translateY(-110px)}2%{opacity:1}7%,88%{opacity:1;transform:none}93%,100%{opacity:0;transform:none}}.coin{animation:coin 10s cubic-bezier(.5,0,.9,.6) infinite both}")
+    def coin(t):
+        fall = min(1, t * 10 / .6)
+        return f"opacity:{0 if t >= .9 else .5 if t > .89 else 1};transform:translateY({round(-150 * (1 - fall ** 2))}px)"
+    s.flip("coin", 10, 12, coin)
     cats = [("rent", 14), ("food", 12), ("gas", 6), ("bills", 9), ("fun", 7), ("save", 10)]
     coins = []
     for i, (name, n) in enumerate(cats):
@@ -228,7 +281,7 @@ def art_mazzy(s, w, h):
         s.add(f'<rect x="{cx - 19}" y="{top - 3}" width="38" height="{153 - top}" rx="4" fill="{s.pal[i]}" opacity=".28"/>')  # the bar itself never leaves
         coins += [(k // 2 + s.rnd.random() * 1.5, cx - 8 + (k % 2) * 16, 140 - (k // 2) * 16, s.pal[i]) for k in range(n)]
     for i, (_, x, y, color) in enumerate(sorted(coins)):  # starts mid-loop, with every bar full
-        s.add(f'<circle class="coin" cx="{x}" cy="{y}" r="6.6" fill="{color}" style="animation-delay:{i * .05 - 14:.2f}s"/>')
+        s.add(f'<circle class="coin" cx="{x}" cy="{y}" r="6.6" fill="{color}" style="animation-delay:{round(i * .6) / 12 - 14:.4f}s"/>')
 
 
 DIGITS = {"0": "01110 10001 10011 10101 11001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100",
@@ -237,7 +290,11 @@ DIGITS = {"0": "01110 10001 10011 10101 11001 10001 01110", "9": "01110 10001 10
 
 def art_dorks(s, w, h):
     """Traffic noise settles into the best leaderboard score."""
-    s.style("@keyframes fly{0%,4%{transform:translate(var(--x),var(--y));opacity:.35}22%,80%{transform:none;opacity:1}98%,100%{transform:translate(var(--x),var(--y));opacity:.35}}.fly{animation:fly 9s cubic-bezier(.4,0,.2,1) infinite both}")
+    def fly(t):  # out for a moment, home for most of the loop
+        t = min(1, max(0, (t - .04) / .16)) if t < .8 else 1 - min(1, (t - .8) / .16)
+        out = round(1 - t * t * (3 - 2 * t), 3)
+        return f"transform:translate(calc(var(--x)*{out:g}),calc(var(--y)*{out:g}));opacity:{1 - .65 * out:.2f}"
+    s.flip("fly", 9, 10, fly)
     s.dots([(x, y) for y in range(14, 180, 10) for x in range(14, w - 8, 10)], .9, s.faint)
     gap, pts, x = 10, [], 0
     for ch in "0.9328":
@@ -248,7 +305,7 @@ def art_dorks(s, w, h):
     for cx, cy in pts:
         px, py = x0 + cx * gap, 44 + cy * gap
         s.add(f'<circle class="fly" cx="{px}" cy="{py}" r="4" fill="{s.pal[min(5, cx * 6 // x)]}" '
-              f'style="--x:{s.rnd.randint(14, w - 14) - px}px;--y:{s.rnd.randint(14, 170) - py}px;animation-delay:{cx * .03 - 12:.2f}s"/>')
+              f'style="--x:{s.rnd.randint(14, w - 14) - px}px;--y:{s.rnd.randint(14, 170) - py}px;animation-delay:{round(cx * .3) / 10 - 12:.1f}s"/>')
     label = "best macro-f1 across 36 classes"
     lw = width(label, 13)
     s.add(f'<rect x="{w / 2 - lw / 2 - 8:g}" y="136" width="{lw + 16:g}" height="24" fill="{s.bg}"/>')
@@ -272,6 +329,7 @@ def card(p, stats, theme, wide=False, stacked=False):
     h = art_h + (120 if wide else 162)
     assert len(lines) <= (1 if wide else 3), p["title"]
     s = Svg(w, h, theme, f'{p["title"]}: {p["blurb"]}')
+    if stacked: s.view = (0, 0, 804, 300)
     globals()["art_" + p["art"]](s, w, art_h)
     if stacked:  # plinth on a phone: the record goes under the lyrics
         cut = s.body.index('<g class="rec">')

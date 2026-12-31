@@ -68,15 +68,14 @@ def hero(s, scenes, wx, phone=False):
     at = lambda pts: [(x * st + 2, y * st + 2) for x, y in pts]
     grey = sky not in ("clear", "partly cloudy")
     rnd = random.Random(11)
-    s.style("@keyframes tw{50%{opacity:.15}}.tw{animation:tw 4s ease-in-out infinite}"
-            "@keyframes rise{from{transform:translateY(372px)}to{transform:none}}.rise{animation:rise 1.8s cubic-bezier(.2,.7,.2,1) both}"
-            "@keyframes blink{50%{opacity:0}}.cur{animation:blink 1.1s steps(1) infinite}"
-            "@keyframes sway{from{transform:translateX(-14px)}to{transform:translateX(14px)}}.sway{animation:sway 9s ease-in-out infinite alternate}")
+    # stars, sun and cursor share a half-second tick; only rain and snow move faster
+    s.flip("tw", 4, 2, lambda t: f"opacity:{(1, .8, .55, .3, .15, .3, .55, .8)[round(t * 8)]}")
+    s.flip("cur", 1, 2, lambda t: f"opacity:{int(t < .5)}")
+    s.flip("sway", 20, 2, lambda t: f"transform:translateX({round(14 * math.sin(2 * math.pi * t))}px)")
     bx, by = (0, 0) if phone else TEXT_BOX
     if phone: s.add('<g transform="translate(-404 139)">')
-    s.add(f'<defs><clipPath id="open"><path d="M{bx} 0H{W}V{H}H0V{by}H{bx}Z"/></clipPath>'
-          '<linearGradient id="up" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".3" stop-color="#fff"/></linearGradient>'
-          '<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="804" height="372"><rect class="rise" y="-60" width="804" height="600" fill="url(#up)"/></mask></defs>')
+    if phone: s.view = (404, -139, 804, 301)
+    s.add(f'<defs><clipPath id="open"><path d="M{bx} 0H{W}V{H}H0V{by}H{bx}Z"/></clipPath></defs>')
 
     # stars at night, a thin haze of sky colour by day
     if golden: tones = ["#e2bd6b", "#ed9183", "#e588b5"] if dark else ["#d9700f", "#c93d5e", "#a8438f"]
@@ -85,10 +84,10 @@ def hero(s, scenes, wx, phone=False):
     if not grey:
         for i, pts in enumerate(scene["sky"]):
             pts = [p for p in at(pts) if p[0] > bx or p[1] > by]
-            s.dots(pts, 1.6 if golden else 1.1, tones[i % 3], f'class="tw" style="animation-delay:{-i * .7:g}s"')
+            s.dots(pts, 1.6 if golden else 1.1, tones[i % 3], f'class="tw" style="animation-delay:{-i * .5 - 4:g}s"')
         if not is_day and not golden:
             for i in range(5):
-                s.dots([(rnd.randrange(570, 796), rnd.randrange(10, 150)) for _ in range(9)], 1.2 + i * .1, tones[i % 3], f'class="tw" style="animation-delay:{-i * .9:g}s"')
+                s.dots([(rnd.randrange(570, 796), rnd.randrange(10, 150)) for _ in range(9)], 1.2 + i * .1, tones[i % 3], f'class="tw" style="animation-delay:{-i * 1.5:g}s"')
 
     # the sun or moon crosses the open right-hand sky over the course of the day or night
     if sky in ("clear", "partly cloudy"):
@@ -112,11 +111,10 @@ def hero(s, scenes, wx, phone=False):
             s.dots([(cx + x, cy + y) for x, y in disc if not lit(x, y)], 1.2, s.faint)
             s.dots([(cx + x, cy + y) for x, y in disc if lit(x, y)], 1.9, gold)
 
-    # the mountains rise once when the page opens
     snowy = lambda x, y: sky == "snow" and 0 <= y - ridge(x) < 20 + x * 7 % 13
     caps = [p for pts in scene["land"].values() for p in at(pts) if snowy(*p)]
     words = lambda x, y: not phone and y < 40 and x < 126  # keep dots out from under the text
-    s.add(f'<g mask="url(#m)"><g opacity="{.5 if sky == "fog" else .72 if grey else 1}">')
+    s.add(f'<g opacity="{.5 if sky == "fog" else .72 if grey else 1}">')
     for color, pts in scene["land"].items():
         pts = [p for p in at([p for p in pts if not words(*p)]) if not snowy(*p)]
         lit_as = LIGHT[light][family(color)] if light != "night" else (color, color)
@@ -126,39 +124,39 @@ def hero(s, scenes, wx, phone=False):
             if part: s.dots(part, 1.25 if dark else 1.4, c if dark or c == s.dim else deepen(c))
     s.add("</g>")
     if caps: s.dots(caps, 1.6, "#f4f6ff" if dark else "#8fa3c4")
-    s.add("</g>")
 
     s.add('<g clip-path="url(#open)">')
     if sky != "clear" and sky != "fog":
-        clouds = [(690, 66, 1.1), (610, 118, .8)] if sky == "partly cloudy" else [(640, 42, 1.2), (752, 66, 1.2), (590, 100, 1), (700, 118, 1.1)]
+        clouds = [(690, 66, 1.1), (610, 118, .8)] if sky == "partly cloudy" else [(640, 42, 1.2), (752, 66, 1.2), (628, 102, 1), (700, 118, 1.1)]
         for i, (cx, cy, k) in enumerate(clouds):
             puffs = [(-34 * k, 6 * k, 16 * k), (-12 * k, -6 * k, 22 * k), (14 * k, -2 * k, 19 * k), (36 * k, 7 * k, 14 * k)]
             pts = [(x, y) for x in range(cx - 64, cx + 65, 5) for y in range(cy - 32, round(cy + 14 * k), 5)
                    if any((x - cx - a) ** 2 + (y - cy - b) ** 2 < r * r for a, b, r in puffs)]
-            s.add(f'<g class="sway" style="animation-duration:{8 + i * 2}s;animation-delay:{-i * 3}s">')
+            s.add(f'<g class="sway" style="animation-delay:{-i * 5}s">')
             s.dots(pts, 2.7, s.bg)
             s.dots(pts, 1.8, s.dim if i % 2 else (s.ink if dark else "#8b8e96"))
             s.add("</g>")
     if sky in ("rain", "thunderstorm", "snow"):
         snow = sky == "snow"
         color = ("#f4f6ff" if dark else "#7f95b8") if snow else ("#76a3ed" if dark else "#3f78c9")
-        s.style(f"@keyframes fall{{from{{transform:translate({0 if snow else 48}px,-{H}px)}}to{{transform:none}}}}.fall{{animation:fall linear infinite}}")
+        s.style(f"@keyframes fall{{from{{transform:translate({0 if snow else 48}px,-{H}px)}}to{{transform:none}}}}.fall{{animation:fall infinite}}")
         for layer in range(3):
+            secs = 9 + layer * 3 if snow else 1.25 + layer * .375
             drops = [(rnd.randrange(0, W + 40), rnd.randrange(0, H)) for _ in range(46)]
             drops += [(x - (0 if snow else 48), y + H) for x, y in drops]
-            s.add(f'<g class="fall" style="animation-duration:{(9 + layer * 3) if snow else (1.3 + layer * .35)}s">')
+            s.add(f'<g class="fall" style="animation-duration:{secs:g}s;animation-timing-function:steps({round(secs * (4 if snow else 8))})">')
             if snow: s.dots(drops, 2.1 - layer * .4, color)
-            else: s.add(f'<path d="{"".join(f"M{x} {y}l-1.7 12" for x, y in drops)}" stroke="{color}" stroke-width="{1.8 - layer * .3:g}" stroke-linecap="round" stroke-dasharray="0 4" opacity="{1 - layer * .2:g}"/>')
+            else: s.add(f'<path d="{"".join(f"M{x} {y}l-1.7 12" for x, y in drops)}" stroke="{color}" stroke-width="{1.8 - layer * .3:g}" stroke-linecap="round" opacity="{1 - layer * .2:g}"/>')
             s.add("</g>")
     if sky == "thunderstorm":
-        s.style("@keyframes zap{0%,91%,94%,100%{opacity:0}92%,93%,95%,97%{opacity:1}}.zap{animation:zap 6s infinite}")
+        s.style("@keyframes zap{0%{opacity:0}90%{opacity:1}91.6667%{opacity:0}95%{opacity:1}98.3333%{opacity:0}}.zap{animation:zap 6s step-end infinite}")
         bolt = [(650, 96), (636, 128), (652, 130), (632, 176)]
         pts = [(round(a + (c - a) * k / 7, 1), round(b + (d - b) * k / 7, 1)) for (a, b), (c, d) in zip(bolt, bolt[1:]) for k in range(7)]
         s.add('<g class="zap">'); s.dots(pts, 2.4, s.accent); s.add("</g>")
     if sky == "fog":
         for band in range(5):
             y0 = 206 + band * 30
-            s.add(f'<g class="sway" style="animation-duration:{10 + band * 2}s;animation-delay:{-band * 4}s">')
+            s.add(f'<g class="sway" style="animation-delay:{-band * 4}s">')
             s.dots([(x, y0 + r * 6) for r in range(3) for x in range(-20 + r * 3, W + 20, 6) if math.sin(x / 70 + band * 1.9) > -.45 + abs(r - 1) * .3], 1.8, s.dim if dark else "#b4b6bd")
             s.add("</g>")
     s.add("</g>")
@@ -216,27 +214,50 @@ LEAP = """
 
 def cat(s, phone=False):
     """A README can't see the visitor's mouse, so the cat has a cursor of its own to watch, stalk and chase."""
-    if phone: s.add('<g transform="translate(-90 0)">')  # a close-up; the cursor escapes off the edge
+    if phone: s.view = (0, 0, 490, 94); s.add('<g transform="translate(-90 0)">')  # a close-up; the cursor escapes off the edge
     P, FLOOR, C, HOME, PREY = 15, 88, 4.4, 130, 420
     cur = [(0, 330, 52), (7, 250, 14), (15, 70, 10), (23, 34, 50), (31, 210, 12), (39, 440, 44)]
     cur += [(41 + i * 1.5, 440 + (18 if i % 2 else -18), 44 + (6 if i % 3 else -8)) for i in range(9)]
     cur += [(55.5, 440, 44), (58, 650, 10), (62, 715, 34), (86, 715, 34), (100, 330, 52)]
     cat_x = lambda t: HOME if t < 55 or t >= 94 else PREY if 59 <= t < 74 else HOME + (PREY - HOME) * ((t - 55) / 4 if t < 59 else (94 - t) / 20)
-    s.style("@keyframes cur{" + "".join(f"{t:g}%{{transform:translate({x}px,{y}px)}}" for t, x, y in cur) + f"}}.ptr{{animation:cur {P}s ease-in-out infinite}}")
-    look = []
-    for t, x, y in cur + [(59.5, 670, 20), (74, 715, 34), (94, 520, 45)]:
-        dx, dy = x - cat_x(t) - 25, y - 44
+    fps = 15
+    def path(points):
+        """Ease through (percent, x, y) points."""
+        points = sorted(points)
+        def at(t):
+            t *= 100
+            for (a, x, y), (b, x2, y2) in zip(points, points[1:]):
+                if t <= b:
+                    k = (t - a) / ((b - a) or 1)
+                    k = k * k * (3 - 2 * k)
+                    return x + (x2 - x) * k, y + (y2 - y) * k
+        return at
+    mouse = path(cur)
+    s.flip("ptr", P, fps, lambda t: "transform:translate({:.0f}px,{:.0f}px)".format(*mouse(t)))
+    def look(t):
+        x, y = mouse(t)
+        dx, dy = x - cat_x(t * 100) - 25, y - 44
         n = math.hypot(dx, dy) or 1
-        look.append((t, 2.4 * dx / n, 2 * dy / n))
-    s.style("@keyframes look{" + "".join(f"{t:g}%{{transform:translate({x:.1f}px,{y:.1f}px)}}" for t, x, y in sorted(look)) + f"}}.pupil{{animation:look {P}s ease-in-out infinite}}"
-            "@keyframes shut{0%,95%,100%{transform:none}97.5%{transform:scaleY(.1)}}.eye{transform-box:fill-box;transform-origin:center;animation:shut 4.3s infinite}"
-            f"@keyframes sit{{0%,45%{{transform:translateX({HOME}px);opacity:1}}"
-            + "".join(f"{46 + i}%{{transform:translateX({HOME + (3 if i % 2 else -3)}px)}}" for i in range(9))
-            + f"55%{{transform:translateX({HOME}px);opacity:1}}55.01%,58.99%{{transform:translateX({PREY}px);opacity:0}}59%,74%{{transform:translateX({PREY}px);opacity:1}}"
-              f"74.01%,93.99%{{transform:translateX({HOME}px);opacity:0}}94%,100%{{transform:translateX({HOME}px);opacity:1}}}}.sit{{animation:sit {P}s linear infinite}}"
-              f"@keyframes leap{{0%,54.99%{{transform:translate({HOME}px,0);opacity:0}}55%{{transform:translate({HOME}px,0) rotate(-14deg);opacity:1}}57%{{transform:translate({(HOME + PREY) // 2}px,-26px)}}58.99%{{transform:translate({PREY}px,0) rotate(12deg);opacity:1}}59%,100%{{transform:translate({PREY}px,0);opacity:0}}}}.leap{{opacity:0;animation:leap {P}s linear infinite}}"
-              f"@keyframes walk{{0%,74%{{transform:translateX({PREY + 70}px) scaleX(-1);opacity:0}}74.01%{{transform:translateX({PREY + 70}px) scaleX(-1);opacity:1}}93.99%{{transform:translateX({HOME + 70}px) scaleX(-1);opacity:1}}94%,100%{{transform:translateX({HOME + 70}px) scaleX(-1);opacity:0}}}}.walk{{opacity:0;animation:walk {P}s linear infinite}}"
-              "@keyframes step{0%,49.9%{opacity:1}50%,100%{opacity:0}}.s0{animation:step .4s infinite}.s1{opacity:0;animation:step .4s -.2s infinite}")
+        return f"transform:translate({round(4.8 * dx / n) / 2:g}px,{round(4 * dy / n) / 2:g}px)"
+    s.flip("pupil", P, fps, look)
+    s.flip("eye", 5, fps, lambda t: f"transform:scaleY({.15 if .97 < t < .995 else 1})")
+    s.style(".eye{transform-box:fill-box;transform-origin:center}")
+    show = lambda on: f"opacity:{int(on)}"
+    def sit(t):
+        t *= 100
+        on = t < 55 or 59 <= t < 74 or t >= 94
+        wiggle = (3 if int(t * 1.2) % 2 else -3) if 46 <= t < 55 else 0  # winding up to pounce
+        return f"transform:translateX({round(cat_x(t) + wiggle) if on else HOME}px);{show(on)}"
+    def leap(t):
+        t = (t * 100 - 55) / 4
+        on = 0 <= t < 1
+        return (f"transform:translate({round(HOME + (PREY - HOME) * t)}px,{round(-104 * t * (1 - t))}px) rotate({round(-14 + 26 * t)}deg);" if on else "") + show(on)
+    def walk(t):
+        t *= 100
+        on = 74 <= t < 94
+        return (f"transform:translateX({round(cat_x(t)) + 70}px) scaleX(-1);" if on else "") + show(on)
+    s.flip("sit", P, fps, sit); s.flip("leap", P, fps, leap); s.flip("walk", P, fps, walk)
+    s.flip("s0", .4, fps, lambda t: show(t < .5)); s.flip("s1", .4, fps, lambda t: show(t >= .5))
     def sprite(art, attr="", top=0):
         rows = art.strip("\n").split("\n")
         y0 = FLOOR - 4 - (len(rows) - 1) * C
@@ -248,9 +269,9 @@ def cat(s, phone=False):
     ey = y0 + 3.6 * C
     for ex in (4 + 3 * C, 4 + 7 * C):
         s.add(f'<g class="eye"><circle cx="{ex:g}" cy="{ey:g}" r="6" fill="{s.accent}"/><circle class="pupil" cx="{ex:g}" cy="{ey:g}" r="2.9" fill="{s.bg}"/></g>')
-    s.add('</g><g class="walk">')
+    s.add('</g><g class="walk" opacity="0">')
     for i, legs in enumerate(LEGS): sprite(WALK + legs, f'class="s{i}"')
-    s.add('</g><g class="leap">'); sprite(LEAP); s.add("</g>")
+    s.add('</g><g class="leap" opacity="0">'); sprite(LEAP); s.add("</g>")
     s.add(f'<g class="ptr" transform="translate(330 52)"><path d="M0 0V19L4.6 14.8 7.6 21.6 11 20.1 8 13.4H14.2Z" fill="{s.bg}" stroke="{s.ink}" stroke-width="1.6" stroke-linejoin="round"/></g>')
     if phone: s.add("</g>")
     return s
