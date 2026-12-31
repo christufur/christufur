@@ -165,11 +165,10 @@ class Svg:
 
     loop and fps say how render.py should film it: every animation inside must repeat within loop seconds.
     """
-    def __init__(self, w, h, theme, label, card=True):
+    def __init__(self, w, h, theme, label):
         self.w, self.h, self.label, self.css, self.body = w, h, label, [], []
         self.__dict__.update(THEMES[theme])
         self.theme, self.rnd = theme, random.Random(3)
-        self.card = card
         self.loop, self.fps = 0, 0
         self.view = (0, 0, w, h)  # dots outside this are dropped
 
@@ -214,7 +213,7 @@ class Svg:
         frame = lambda fill, stroke: f'<rect x=".5" y=".5" width="{self.w - 1}" height="{self.h - 1}" rx="7.5" fill="{fill}" stroke="{stroke}"/>'
         return (f'<svg data-loop="{self.loop}" data-fps="{self.fps}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" height="{self.h}" role="img" aria-label="{escape(self.label)}">'
                 f'<title>{escape(self.label)}</title><style>{"".join(self.css)}@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
-                + (frame(self.bg, self.line) if self.card else "") + self.paint() + (frame("none", self.line) if self.card else "") + "</svg>\n")
+                + frame(self.bg, self.line) + self.paint() + frame("none", self.line) + "</svg>\n")
 
 
 def width(s, size): return len(s) * ADV * size / 1000
@@ -497,9 +496,7 @@ def main():
     stats, wx, out = data["stats"], data["weather"], {}
     for theme in THEMES:
         out[f"hero-{theme}"] = scene.hero(Svg(804, scene.H, theme, "christopher meraz, over the Organ Mountains in the current Las Cruces weather"), SCENES, wx)
-        out[f"cat-{theme}"] = scene.cat(Svg(804, 94, theme, "a cat stalking a mouse cursor", card=False))
         out[f"hero-phone-{theme}"] = scene.hero(Svg(400, 440, theme, "christopher meraz, over the Organ Mountains in the current Las Cruces weather"), SCENES, wx, phone=True)
-        out[f"cat-phone-{theme}"] = scene.cat(Svg(400, 94, theme, "a cat stalking a mouse cursor", card=False), phone=True)
         out[f"plinth-phone-{theme}"] = card(PROJECTS[0], stats["plinth"], theme, stacked=True)
         for i, p in enumerate(PROJECTS):
             out[f'{p["art"]}-{theme}'] = card(p, stats[p["repo"]], theme, wide=i == 0)
