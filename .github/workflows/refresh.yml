@@ -1,0 +1,35 @@
+# Redraws the profile images with current weather and repo stats.
+# They go to the `live` branch as a single replaced commit, so main's history stays clean.
+name: refresh
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: refresh
+  cancel-in-progress: true
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 build.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: publish to the live branch
+        working-directory: dist
+        run: |
+          git init -q -b live
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "refresh"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" live
+      - name: keep the schedule on  # GitHub pauses schedules in repos with no activity for 60 days
+        run: gh workflow enable refresh.yml -R ${{ github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
