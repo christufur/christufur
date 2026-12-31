@@ -56,7 +56,8 @@ def deepen(color):
     return "#%02x%02x%02x" % tuple(round(int(color[i:i + 2], 16) * .74) for i in (1, 3, 5))
 
 
-def hero(s, scenes, wx):
+def hero(s, scenes, wx, phone=False):
+    """On phones the words sit above a close-up of the same mountains instead of beside the sky."""
     now, rise, sett = (datetime.fromisoformat(wx[k]) for k in ("time", "sunrise", "sunset"))
     sky, dark = sky_of(wx["code"]), s.theme == "dark"
     is_day = rise <= now < sett
@@ -71,7 +72,8 @@ def hero(s, scenes, wx):
             "@keyframes rise{from{transform:translateY(372px)}to{transform:none}}.rise{animation:rise 1.8s cubic-bezier(.2,.7,.2,1) both}"
             "@keyframes blink{50%{opacity:0}}.cur{animation:blink 1.1s steps(1) infinite}"
             "@keyframes sway{from{transform:translateX(-14px)}to{transform:translateX(14px)}}.sway{animation:sway 9s ease-in-out infinite alternate}")
-    bx, by = TEXT_BOX
+    bx, by = (0, 0) if phone else TEXT_BOX
+    if phone: s.add('<g transform="translate(-404 139)">')
     s.add(f'<defs><clipPath id="open"><path d="M{bx} 0H{W}V{H}H0V{by}H{bx}Z"/></clipPath>'
           '<linearGradient id="up" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".3" stop-color="#fff"/></linearGradient>'
           '<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="804" height="372"><rect class="rise" y="-60" width="804" height="600" fill="url(#up)"/></mask></defs>')
@@ -113,7 +115,7 @@ def hero(s, scenes, wx):
     # the mountains rise once when the page opens
     snowy = lambda x, y: sky == "snow" and 0 <= y - ridge(x) < 20 + x * 7 % 13
     caps = [p for pts in scene["land"].values() for p in at(pts) if snowy(*p)]
-    words = lambda x, y: y < 40 and x < 126  # keep dots out from under the text
+    words = lambda x, y: not phone and y < 40 and x < 126  # keep dots out from under the text
     s.add(f'<g mask="url(#m)"><g opacity="{.5 if sky == "fog" else .72 if grey else 1}">')
     for color, pts in scene["land"].items():
         pts = [p for p in at([p for p in pts if not words(*p)]) if not snowy(*p)]
@@ -161,13 +163,20 @@ def hero(s, scenes, wx):
             s.add("</g>")
     s.add("</g>")
 
-    end = s.text(32, 66, "christopher meraz", 40, weight=500)
-    s.add(f'<rect class="cur" x="{end + 6:g}" y="36" width="16" height="34" fill="{s.accent}"/>')
-    s.text(33, 98, "software engineer · ms cs @ nmsu", 16, s.dim)
-    s.text(33, 121, "i like to build full-stack web apps", 16, s.dim)
     part = "sunrise" if golden and abs(now - rise) < abs(now - sett) else "sunset" if golden else "day" if is_day else "night"
     clock = f"{now.hour % 12 or 12}:{now:%M}{'am' if now.hour < 12 else 'pm'}"
-    s.text(33, 150, f"{PLACE} · {wx['temp']}°f · {sky}, {part} · {clock}", 13, s.accent)
+    here, sky_now = f"{PLACE} · {wx['temp']}°f", f"{sky}, {part} · {clock}"
+    if phone:
+        s.add("</g>")
+        x, y, size, small = 20, 48, 33, 14.5
+        lines = [("software engineer · ms cs @ nmsu", 74, s.dim), ("i like to build full-stack web apps", 94, s.dim), (here, 120, s.accent), (sky_now, 139, s.accent)]
+    else:
+        x, y, size, small = 32, 66, 40, 16
+        lines = [("software engineer · ms cs @ nmsu", 98, s.dim), ("i like to build full-stack web apps", 121, s.dim), (f"{here} · {sky_now}", 150, s.accent)]
+    end = s.text(x, y, "christopher meraz", size, weight=500)
+    s.add(f'<rect class="cur" x="{end + size * .15:g}" y="{y - size * .75:g}" width="{size * .4:g}" height="{size * .85:g}" fill="{s.accent}"/>')
+    for line, ly, color in lines:
+        s.text(x + 1, ly, line, 13 if color == s.accent else small, color)
     return s
 
 # ---------- the cat ----------
@@ -205,8 +214,9 @@ LEAP = """
 .#####....######..
 ##...........####."""
 
-def cat(s):
+def cat(s, phone=False):
     """A README can't see the visitor's mouse, so the cat has a cursor of its own to watch, stalk and chase."""
+    if phone: s.add('<g transform="translate(-90 0)">')  # a close-up; the cursor escapes off the edge
     P, FLOOR, C, HOME, PREY = 15, 88, 4.4, 130, 420
     cur = [(0, 330, 52), (7, 250, 14), (15, 70, 10), (23, 34, 50), (31, 210, 12), (39, 440, 44)]
     cur += [(41 + i * 1.5, 440 + (18 if i % 2 else -18), 44 + (6 if i % 3 else -8)) for i in range(9)]
@@ -242,4 +252,5 @@ def cat(s):
     for i, legs in enumerate(LEGS): sprite(WALK + legs, f'class="s{i}"')
     s.add('</g><g class="leap">'); sprite(LEAP); s.add("</g>")
     s.add(f'<g class="ptr" transform="translate(330 52)"><path d="M0 0V19L4.6 14.8 7.6 21.6 11 20.1 8 13.4H14.2Z" fill="{s.bg}" stroke="{s.ink}" stroke-width="1.6" stroke-linejoin="round"/></g>')
+    if phone: s.add("</g>")
     return s

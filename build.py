@@ -266,13 +266,16 @@ def when(iso):
     return f"{d:%b} {d.day}, {d.year}".lower()
 
 
-def card(p, stats, theme, wide=False):
-    w, art_h = (804, 244) if wide else (400, 184)
+def card(p, stats, theme, wide=False, stacked=False):
+    w, art_h = (804, 244) if wide else (400, 420 if stacked else 184)
     lines = textwrap.wrap(p["blurb"], 90 if wide else 44)
     h = art_h + (120 if wide else 162)
     assert len(lines) <= (1 if wide else 3), p["title"]
     s = Svg(w, h, theme, f'{p["title"]}: {p["blurb"]}')
     globals()["art_" + p["art"]](s, w, art_h)
+    if stacked:  # plinth on a phone: the record goes under the lyrics
+        cut = s.body.index('<g class="rec">')
+        s.body = ['<g transform="translate(-9 0) scale(.9)">', *s.body[:cut], '</g><g transform="translate(-350 210) scale(.86)">', *s.body[cut:], "</g>"]
     pad = 32 if wide else 20
     s.add(f'<path d="M0 {art_h}H{w}" stroke="{s.line}"/>')
     y = art_h + 30
@@ -296,7 +299,14 @@ def card(p, stats, theme, wide=False):
     return s
 
 
-def row(p, stats, theme):
+def row(p, stats, theme, phone=False):
+    if phone:
+        s = Svg(400, 70, theme, f'{p["title"]}: {p["blurb"]}')
+        s.text(20, 30, p["title"], 16, weight=500)
+        s.text(20, 52, p["blurb"], 13.4, s.dim)
+        pushed = when(stats["pushed"])
+        s.text(380 - width(pushed, 12.5), 30, pushed, 12.5, s.dim)
+        return s
     s = Svg(804, 60, theme, f'{p["title"]}: {p["blurb"]}')
     s.text(20, 26, p["title"], 15, weight=500)
     s.text(20, 46, p["blurb"], 13, s.dim)
@@ -334,10 +344,14 @@ def main():
     for theme in THEMES:
         out[f"hero-{theme}"] = scene.hero(Svg(804, scene.H, theme, "christopher meraz, over the Organ Mountains in the current Las Cruces weather"), SCENES, wx)
         out[f"cat-{theme}"] = scene.cat(Svg(804, 94, theme, "a cat stalking a mouse cursor", card=False))
+        out[f"hero-phone-{theme}"] = scene.hero(Svg(400, 440, theme, "christopher meraz, over the Organ Mountains in the current Las Cruces weather"), SCENES, wx, phone=True)
+        out[f"cat-phone-{theme}"] = scene.cat(Svg(400, 94, theme, "a cat stalking a mouse cursor", card=False), phone=True)
+        out[f"plinth-phone-{theme}"] = card(PROJECTS[0], stats["plinth"], theme, stacked=True)
         for i, p in enumerate(PROJECTS):
             out[f'{p["art"]}-{theme}'] = card(p, stats[p["repo"]], theme, wide=i == 0)
         for p in MORE:
             out[f'more-{p["repo"].lower().split(".")[0]}-{theme}'] = row(p, stats[p["repo"]], theme)
+            out[f'more-{p["repo"].lower().split(".")[0]}-phone-{theme}'] = row(p, stats[p["repo"]], theme, phone=True)
     for name, svg in out.items():  # only written once everything has drawn
         (dist / f"{name}.svg").write_text(svg.render())
     saved.write_text(json.dumps(data, indent=1) + "\n")
