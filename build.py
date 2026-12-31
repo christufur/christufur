@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Draws the animated SVGs into dist/ from live GitHub stats and weather. Standard library only.
+"""Draws every image from live GitHub stats and weather. Standard library only.
+
+Still images go straight to dist/. Animated ones go to frames/ as SVGs, and render.py plays each one
+through once and saves it as an animated WebP: browsers replay those for far less work than a live SVG.
 
   python3 build.py            fetch, then draw
   python3 build.py --offline  redraw with what the last run fetched
@@ -47,7 +50,7 @@ THEMES = {
 GLYPHS = json.loads((ROOT / "data/glyphs.json").read_text())
 SCENES = json.loads((ROOT / "data/mountains.json").read_text())
 ADV = 606  # every glyph is this wide, in 1/1000 em
-FPS = 20  # how often the moving cards change
+FPS = 15  # how often the small moving cards change
 
 
 def place(glyph, x, y, k):
@@ -160,14 +163,14 @@ def baked(layers, scale, attr=""):
 class Svg:
     """Text is drawn as outlines, so it looks the same everywhere with no font to load.
 
-    An svg in a README is repainted whole on every animation frame, so motion here runs on a slow shared
-    tick (see flip) and dots are baked into images. Smooth 60fps easing would cost several times the battery.
+    loop and fps say how render.py should film it: every animation inside must repeat within loop seconds.
     """
     def __init__(self, w, h, theme, label, card=True):
         self.w, self.h, self.label, self.css, self.body = w, h, label, [], []
         self.__dict__.update(THEMES[theme])
         self.theme, self.rnd = theme, random.Random(3)
         self.card = card
+        self.loop, self.fps = 0, 0
         self.view = (0, 0, w, h)  # dots outside this are dropped
 
     def add(self, s): self.body.append(s)
@@ -209,7 +212,7 @@ class Svg:
 
     def render(self):
         frame = lambda fill, stroke: f'<rect x=".5" y=".5" width="{self.w - 1}" height="{self.h - 1}" rx="7.5" fill="{fill}" stroke="{stroke}"/>'
-        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" height="{self.h}" role="img" aria-label="{escape(self.label)}">'
+        return (f'<svg data-loop="{self.loop}" data-fps="{self.fps}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" height="{self.h}" role="img" aria-label="{escape(self.label)}">'
                 f'<title>{escape(self.label)}</title><style>{"".join(self.css)}@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
                 + (frame(self.bg, self.line) if self.card else "") + self.paint() + (frame("none", self.line) if self.card else "") + "</svg>\n")
 
@@ -223,36 +226,37 @@ def art_plinth(s, w, h):
     s.text(32, 42, "● now playing", 13, s.dim)
     fade = lambda t: 1 if t < .3 else round(max(.28, 1 - (t - .3) * 9), 2) if t < .92 else round(min(1, .28 + (t - .92) * 10), 2)
     s.flip("ly", 9, 8, lambda t: f"opacity:{fade(t)}")
-    s.style("@keyframes spin{to{transform:rotate(360deg)}}.rec{transform-origin:640px 104px;animation:spin 9s steps(72) infinite}"
-            "@keyframes bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}.bar{transform-origin:32px 0;animation:bar 9s steps(72) infinite}")
+    s.style("@keyframes bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}.bar{transform-origin:32px 0;animation:bar 9s steps(72) infinite}")
     for i, line in enumerate(["an offline music player", "for the files", "you already own."]):
         s.text(32, 82 + i * 34, line, 26, weight=500, attr=f'class="ly" style="animation-delay:{i * 3 - 9}s"')
     # equalizer: a fixed dot grid, with covers sliding up and down over each column
     cols, rows, gap, x0, y0 = 68, 7, 6, 35, 176
     for r in range(rows):
         s.dots([(x0 + c * gap, y0 + r * gap) for c in range(cols)], 1.9, s.pal[min(5, r)])
-    for v, n in enumerate((8, 10, 12, 14)):  # levels jump a whole dot at a time, four times a second
+    for v, n in enumerate((12, 18, 36, 36)):  # levels jump a whole dot at a time, four times a second
         level = [round((rows - 1) * (.5 + .32 * math.sin(2 * math.pi * k / n) + .3 * (s.rnd.random() - .5))) for k in range(n)]
         s.flip(f"e{v}", n / 4, 4, lambda t: f"transform:translateY({-gap * level[round(t * n)]}px)")
     group = [s.rnd.randrange(12) for _ in range(cols)]
     for k in range(12):  # covers that move together are one shape
         d = "".join(f"M{x0 + c * gap - 3} {y0 - 45}h6v{42 + (rows - 1) * gap}h-6z" for c in range(cols) if group[c] == k)
-        s.add(f'<path class="e{k % 4}" d="{d}" fill="{s.bg}" transform="translate(0 {-(2 + k % 4) * gap})" style="animation-delay:{-(k * 5 % 14) / 4:g}s"/>')
+        s.add(f'<path class="e{k % 4}" d="{d}" fill="{s.bg}" transform="translate(0 {-(2 + k % 4) * gap})" style="animation-delay:{-(k * 7 % 36) / 4:g}s"/>')
     # text sits above the covers' travel, so repaint it after them
     s.body = s.body[4:] + s.body[:4]
     s.add(f'<rect x="32" y="226" width="408" height="2" fill="{s.line}"/><rect class="bar" x="32" y="226" width="408" height="2" fill="{s.accent}"/>')
     # record
     s.add('<g class="rec">')
-    for i, r in enumerate(range(34, 89, 6)):
-        n = round(2 * math.pi * r / 6)
-        lit, dark = [], []
-        for k in range(n):
-            a = 2 * math.pi * k / n
-            p = (round(640 + r * math.cos(a), 1), round(104 + r * math.sin(a), 1))
-            (lit if math.cos(2 * a - .4) > .55 else dark).append(p)
-        s.dots(dark, 1.6, s.faint)
-        s.dots(lit, 1.8, s.pal[i * 6 // 10])
-    s.add(f'<circle cx="640" cy="104" r="25" fill="{s.accent}"/><circle cx="640" cy="104" r="3.5" fill="{s.bg}"/><circle cx="654" cy="104" r="2.5" fill="{s.bg}"/></g>')
+    rings = [(r, round(2 * math.pi * r / 6), s.pal[i * 6 // 10]) for i, r in enumerate(range(34, 89, 6))]
+    spots = lambda r, n: [(2 * math.pi * k / n, (round(640 + r * math.cos(2 * math.pi * k / n), 1), round(104 + r * math.sin(2 * math.pi * k / n), 1))) for k in range(n)]
+    for r, n, _ in rings: s.dots([p for _, p in spots(r, n)], 1.7, s.faint)
+    # the dots stay put and the light turns, which films to a tenth of the size of a turning record
+    s.style("@keyframes on{0%{opacity:1}2.7778%{opacity:0}}.on{animation:on 4.5s step-end infinite both}")
+    for f in range(36):
+        s.add(f'<g class="on" style="animation-delay:{f / 8 - 4.5:g}s">')
+        for r, n, color in rings:
+            s.dots([p for a, p in spots(r, n) if math.cos(2 * (a - math.pi * f / 36) - .4) > .55], 1.8, color)
+        s.add("</g>")
+    s.style("@keyframes spin{to{transform:rotate(360deg)}}.hub{transform-origin:640px 104px;animation:spin 9s steps(72) infinite}")
+    s.add(f'<circle cx="640" cy="104" r="25" fill="{s.accent}"/><circle cx="640" cy="104" r="3.5" fill="{s.bg}"/><circle class="hub" cx="654" cy="104" r="2.5" fill="{s.bg}"/></g>')
     s.add(f'<path d="M752 26V84L706 142" fill="none" stroke="{s.ink}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
           f'<circle cx="752" cy="26" r="8" fill="{s.ink}"/><path d="M711 135l-10 13" stroke="{s.ink}" stroke-width="8"/>')
     s.dots([(x, y) for y in range(208, 232, 6) for x in range(532 - (y - 208) // 6 * 6, 750 + (y - 208) // 6 * 6, 6)], 1.6, s.dim)
@@ -380,7 +384,7 @@ def art_dorks(s, w, h):
     def fly(t):  # out for a moment, home for most of the loop
         t = min(1, max(0, (t - .03) / .13)) if t < .86 else 1 - min(1, (t - .86) / .11)
         out = round(1 - t * t * (3 - 2 * t), 3)
-        return f"transform:translate(calc(var(--x)*{out:g}),calc(var(--y)*{out:g}));opacity:{1 - .65 * out:.2f}"
+        return f"transform:translate(calc(var(--x)*{out:g}),calc(var(--y)*{out:g}))"
     s.flip("fly", 9, FPS, fly)
     s.dots([(x, y) for y in range(14, 180, 10) for x in range(14, w - 8, 10)], .9, s.faint)
     gap, pts, x = 10, [], 0
@@ -421,6 +425,7 @@ def card(p, stats, theme, wide=False, stacked=False):
     s = Svg(w, h, theme, f'{p["title"]}: {p["blurb"]}')
     if stacked: s.view = (0, 0, 804, 300)
     globals()["art_" + p["art"]](s, w, art_h)
+    s.loop, s.fps = dict(plinth=(9, 8), pantry=(8, FPS), aggie=(10, 10), mazzy=(10, FPS), dorks=(9, FPS))[p["art"]]
     if stacked:  # plinth on a phone: the record goes under the lyrics
         cut = s.body.index('<g class="rec">')
         s.body = ['<g transform="translate(-9 0) scale(.9)">', *s.body[:cut], '</g><g transform="translate(-350 210) scale(.86)">', *s.body[cut:], "</g>"]
@@ -481,8 +486,9 @@ def fetch():
 
 
 def main():
-    dist = ROOT / "dist"
+    dist, frames = ROOT / "dist", ROOT / "frames"
     dist.mkdir(exist_ok=True)
+    frames.mkdir(exist_ok=True)
     saved = dist / "data.json"
     if "--offline" in sys.argv:
         data = json.loads(saved.read_text())
@@ -501,7 +507,7 @@ def main():
             out[f'more-{p["repo"].lower().split(".")[0]}-{theme}'] = row(p, stats[p["repo"]], theme)
             out[f'more-{p["repo"].lower().split(".")[0]}-phone-{theme}'] = row(p, stats[p["repo"]], theme, phone=True)
     for name, svg in out.items():  # only written once everything has drawn
-        (dist / f"{name}.svg").write_text(svg.render())
+        ((frames if svg.loop else dist) / f"{name}.svg").write_text(svg.render())
     saved.write_text(json.dumps(data, indent=1) + "\n")
 
 

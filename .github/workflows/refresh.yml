@@ -1,4 +1,4 @@
-# Redraws the profile images with current weather and repo stats.
+# Redraws the profile images with current weather and repo stats, filming only the ones that changed.
 # They go to the `live` branch as a single replaced commit, so main's history stays clean.
 name: refresh
 on:
@@ -16,12 +16,15 @@ concurrency:
 jobs:
   draw:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - run: python3 build.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - run: git clone -q --depth 1 -b live "https://github.com/${{ github.repository }}.git" prev || mkdir -p prev
+      - run: pip install -q playwright==1.55.0 pillow==11.3.0
+      - run: python3 render.py prev
       - name: publish to the live branch
         working-directory: dist
         run: |

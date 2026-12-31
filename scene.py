@@ -69,6 +69,8 @@ def hero(s, scenes, wx, phone=False):
     grey = sky not in ("clear", "partly cloudy")
     rnd = random.Random(11)
     # stars, sun and cursor share a half-second tick; only rain and snow move faster
+    falling = {"rain": (3, 8), "thunderstorm": (6, 8), "snow": (12, 4)}
+    s.loop, s.fps = falling.get(sky, (4 if sky == "clear" else 20, 2))
     s.flip("tw", 4, 2, lambda t: f"opacity:{(1, .8, .55, .3, .15, .3, .55, .8)[round(t * 8)]}")
     s.flip("cur", 1, 2, lambda t: f"opacity:{int(t < .5)}")
     s.flip("sway", 20, 2, lambda t: f"transform:translateX({round(14 * math.sin(2 * math.pi * t))}px)")
@@ -132,7 +134,7 @@ def hero(s, scenes, wx, phone=False):
             puffs = [(-34 * k, 6 * k, 16 * k), (-12 * k, -6 * k, 22 * k), (14 * k, -2 * k, 19 * k), (36 * k, 7 * k, 14 * k)]
             pts = [(x, y) for x in range(cx - 64, cx + 65, 5) for y in range(cy - 32, round(cy + 14 * k), 5)
                    if any((x - cx - a) ** 2 + (y - cy - b) ** 2 < r * r for a, b, r in puffs)]
-            s.add(f'<g class="sway" style="animation-delay:{-i * 5}s">')
+            s.add(f'<g class="{'still' if sky in falling else 'sway'}" style="animation-delay:{-i * 5}s">')
             s.dots(pts, 2.7, s.bg)
             s.dots(pts, 1.8, s.dim if i % 2 else (s.ink if dark else "#8b8e96"))
             s.add("</g>")
@@ -141,7 +143,7 @@ def hero(s, scenes, wx, phone=False):
         color = ("#f4f6ff" if dark else "#7f95b8") if snow else ("#76a3ed" if dark else "#3f78c9")
         s.style(f"@keyframes fall{{from{{transform:translate({0 if snow else 48}px,-{H}px)}}to{{transform:none}}}}.fall{{animation:fall infinite}}")
         for layer in range(3):
-            secs = 9 + layer * 3 if snow else 1.25 + layer * .375
+            secs = (6, 12, 12)[layer] if snow else (1, 1.5, 1.5)[layer]
             drops = [(rnd.randrange(0, W + 40), rnd.randrange(0, H)) for _ in range(46)]
             drops += [(x - (0 if snow else 48), y + H) for x, y in drops]
             s.add(f'<g class="fall" style="animation-duration:{secs:g}s;animation-timing-function:steps({round(secs * (4 if snow else 8))})">')
@@ -220,7 +222,8 @@ def cat(s, phone=False):
     cur += [(41 + i * 1.5, 440 + (18 if i % 2 else -18), 44 + (6 if i % 3 else -8)) for i in range(9)]
     cur += [(55.5, 440, 44), (58, 650, 10), (62, 715, 34), (86, 715, 34), (100, 330, 52)]
     cat_x = lambda t: HOME if t < 55 or t >= 94 else PREY if 59 <= t < 74 else HOME + (PREY - HOME) * ((t - 55) / 4 if t < 59 else (94 - t) / 20)
-    fps = 20
+    fps = 12
+    s.loop, s.fps = P, fps
     def path(points):
         """Ease through (percent, x, y) points."""
         points = sorted(points)
@@ -257,7 +260,7 @@ def cat(s, phone=False):
         on = 74 <= t < 94
         return (f"transform:translateX({round(cat_x(t)) + 70}px) scaleX(-1);" if on else "") + show(on)
     s.flip("sit", P, fps, sit); s.flip("leap", P, fps, leap); s.flip("walk", P, fps, walk)
-    s.flip("s0", .4, fps, lambda t: show(t < .5)); s.flip("s1", .4, fps, lambda t: show(t >= .5))
+    s.flip("s0", .5, fps, lambda t: show(t < .5)); s.flip("s1", .5, fps, lambda t: show(t >= .5))
     def sprite(art, attr="", top=0):
         rows = art.strip("\n").split("\n")
         y0 = FLOOR - 4 - (len(rows) - 1) * C
