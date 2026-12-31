@@ -1,19 +1,40 @@
 """The header (Organ Mountains under the real Las Cruces sky)."""
-import json, math, random, urllib.request
+import json, math, random, time, urllib.request
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-PLACE, LAT, LON, TZ = "las cruces, nm", 32.31, -106.78, "America%2FDenver"
+PLACE, LAT, LON, TZ = "las cruces, nm", 32.31, -106.78, "America/Denver"
+LAST = "https://raw.githubusercontent.com/christufur/christufur/live/data.json"
 W, H = 804, 372
 TEXT_BOX = (560, 164)  # rain, snow and clouds stay out of this top-left corner so the words stay readable
 
 
 def fetch_weather():
     url = (f"https://api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}&current=temperature_2m,weather_code"
-           f"&daily=sunrise,sunset&forecast_days=1&temperature_unit=fahrenheit&timezone={TZ}")
-    with urllib.request.urlopen(url, timeout=30) as r:
-        d = json.load(r)
-    return dict(time=d["current"]["time"], temp=round(d["current"]["temperature_2m"]), code=d["current"]["weather_code"],
-                sunrise=d["daily"]["sunrise"][0], sunset=d["daily"]["sunset"][0], offset=d["utc_offset_seconds"])
+           f"&daily=sunrise,sunset&forecast_days=1&temperature_unit=fahrenheit&timezone=America%2FDenver")
+    now = datetime.now(ZoneInfo(TZ))
+    clock = dict(time=now.strftime("%Y-%m-%dT%H:%M"), offset=int(now.utcoffset().total_seconds()))
+    for wait in (5, 20, 60, 0):  # GitHub's shared addresses are often over the weather service's limit
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                d = json.load(r)
+            return dict(temp=round(d["current"]["temperature_2m"]), code=d["current"]["weather_code"],
+                        sunrise=d["daily"]["sunrise"][0], sunset=d["daily"]["sunset"][0], **clock)
+        except OSError as e:
+            print("weather:", e)
+            time.sleep(wait)
+    return carry_over(last_weather(), clock)
+
+
+def last_weather():
+    with urllib.request.urlopen(LAST, timeout=30) as r:
+        return json.load(r)["weather"]
+
+
+def carry_over(wx, clock):
+    """The last known weather under the light of the present hour. The sun moves about a minute a day, so its times are reused."""
+    today = clock["time"][:10]
+    return {**wx, "sunrise": today + wx["sunrise"][10:], "sunset": today + wx["sunset"][10:], **clock}
 
 
 def sky_of(code):
@@ -78,6 +99,16 @@ def hero(s, scenes, wx, phone=False):
     if phone: s.add('<g transform="translate(-404 139)">')
     if phone: s.view = (404, -139, 804, 301)
     s.add(f'<defs><clipPath id="open"><path d="M{bx} 0H{W}V{H}H0V{by}H{bx}Z"/></clipPath></defs>')
+
+    # daylight fills the sky, down to the skyline
+    if is_day or golden:
+        tint = {"dark": ("#2a2140", "#5a2f45") if golden else ("#1d2430", "#2b3442") if grey else ("#123463", "#2a6096"),
+                "light": ("#f3e4f3", "#ffdcc2") if golden else ("#e6e9ee", "#d8dde5") if grey else ("#b9d9fb", "#e2f0fe")}[s.theme]
+        top = -139 if phone else 1
+        line = "".join(f"L{x} {y}" for x, y in RIDGE)
+        card = 'x="404.5" y="-138.5" width="399" height="439"' if phone else f'x=".5" y=".5" width="{W - 1}" height="{H - 1}"'
+        s.add(f'<defs><linearGradient id="air" x1="0" y1="0" x2="0" y2="1"><stop stop-color="{tint[0]}"/><stop offset="1" stop-color="{tint[1]}"/></linearGradient><clipPath id="card"><rect {card} rx="7.5"/></clipPath></defs>'
+              f'<path d="M0 {top}{line}V{top}Z" fill="url(#air)" clip-path="url(#card)"/>')
 
     # stars at night, a thin haze of sky colour by day
     if golden: tones = ["#e2bd6b", "#ed9183", "#e588b5"] if dark else ["#d9700f", "#c93d5e", "#a8438f"]
@@ -164,15 +195,15 @@ def hero(s, scenes, wx, phone=False):
     s.add("</g>")
 
     part = "sunrise" if golden and abs(now - rise) < abs(now - sett) else "sunset" if golden else "day" if is_day else "night"
-    clock = f"{now.hour % 12 or 12}:{now:%M}{'am' if now.hour < 12 else 'pm'}"
-    here, sky_now = f"{PLACE} · {wx['temp']}°f", f"{sky}, {part} · {clock}"
+    here, sky_now = f"{PLACE} · {wx['temp']}°f", f"{sky}, {part}"
+    soft = "#c2ccda" if dark and (is_day or golden) else s.dim  # plain grey is too faint on a lit sky
     if phone:
         s.add("</g>")
         x, y, size, small = 20, 48, 33, 14.5
-        lines = [("software engineer · ms cs @ nmsu", 74, s.dim), ("i like to build full-stack web apps", 94, s.dim), (here, 120, s.accent), (sky_now, 139, s.accent)]
+        lines = [("software engineer · ms cs @ nmsu", 74, soft), ("i like to build full-stack web apps", 94, soft), (here, 120, s.accent), (sky_now, 139, s.accent)]
     else:
         x, y, size, small = 32, 66, 40, 16
-        lines = [("software engineer · ms cs @ nmsu", 98, s.dim), ("i like to build full-stack web apps", 121, s.dim), (f"{here} · {sky_now}", 150, s.accent)]
+        lines = [("software engineer · ms cs @ nmsu", 98, soft), ("i like to build full-stack web apps", 121, soft), (f"{here} · {sky_now}", 150, s.accent)]
     end = s.text(x, y, "christopher meraz", size, weight=500)
     s.add(f'<rect class="cur" x="{end + size * .15:g}" y="{y - size * .75:g}" width="{size * .4:g}" height="{size * .85:g}" fill="{s.accent}"/>')
     for line, ly, color in lines:

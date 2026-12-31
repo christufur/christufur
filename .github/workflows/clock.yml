@@ -1,8 +1,8 @@
-# Starts refresh.yml. A second schedule, because GitHub never fired the one in refresh.yml.
+# Starts refresh.yml. A second schedule, because GitHub skips most slots.
 name: clock
 on:
   schedule:
-    - cron: "22,52 * * * *"
+    - cron: "14,44 * * * *"
   workflow_dispatch:
 permissions:
   actions: write
