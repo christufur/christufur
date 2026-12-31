@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "17 * * * *"
+    - cron: "7,37 * * * *"  # twice an hour, as GitHub can skip slots
   workflow_dispatch:
 permissions:
   contents: write
